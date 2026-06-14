@@ -22,6 +22,8 @@ vi.mock('../server/admin_db', async () => {
     listAccounts: vi.fn(),
     listCharacters: vi.fn(),
     accountDetail: vi.fn(),
+    readCharacterInventory: vi.fn(),
+    writeCharacterInventory: vi.fn(),
   };
 });
 vi.mock('../server/moderation_db', () => ({
@@ -34,7 +36,9 @@ vi.mock('../server/moderation_db', () => ({
 
 import { handleAdminApi, parsePageParams } from '../server/admin';
 import { accountForToken, isAdminAccount, findAccount } from '../server/db';
-import { overviewCounts, listAccounts, accountDetail, escapeLike } from '../server/admin_db';
+import {
+  overviewCounts, listAccounts, accountDetail, escapeLike, readCharacterInventory, writeCharacterInventory,
+} from '../server/admin_db';
 import { forceCharacterRename, ignoreReport, moderateAccount, moderationQueue, moderationReportsForAccount } from '../server/moderation_db';
 
 const VALID_TOKEN = 'a'.repeat(64);
@@ -72,10 +76,19 @@ const fakeGame: any = {
   liveSessions: () => [],
   liveAccountIds: () => new Set([9]),
   disconnectAccount: vi.fn(),
+  liveInventory: vi.fn(),
+  applyLiveInventory: vi.fn(),
 };
+
+function asAdmin() {
+  vi.mocked(accountForToken).mockResolvedValue(7);
+  vi.mocked(isAdminAccount).mockResolvedValue(true);
+}
 
 beforeEach(() => {
   vi.clearAllMocks();
+  fakeGame.liveInventory.mockReturnValue(null);
+  fakeGame.applyLiveInventory.mockResolvedValue(false);
 });
 
 describe('admin api auth', () => {
@@ -308,6 +321,91 @@ describe('admin api auth', () => {
     expect(res.statusCode).toBe(200);
     expect(forceCharacterRename).toHaveBeenCalledWith({ characterId: 42, adminAccountId: 7, reason: 'bad name' });
     expect(fakeGame.disconnectAccount).toHaveBeenCalledWith(9, 'A moderator requires one of your characters to be renamed.');
+  });
+});
+
+describe('admin inventory editor', () => {
+  const INV_URL = '/admin/api/characters/42/inventory';
+
+  it('serves the item catalog to an admin', async () => {
+    asAdmin();
+    const res = fakeRes();
+    await handleAdminApi(fakeReq({ token: VALID_TOKEN, url: '/admin/api/items' }), res, fakeGame);
+    expect(res.statusCode).toBe(200);
+    expect(Array.isArray(res.body.data.items)).toBe(true);
+    expect(res.body.data.items.length).toBeGreaterThan(0);
+  });
+
+  it('reads a live inventory from the sim when the character is online', async () => {
+    asAdmin();
+    fakeGame.liveInventory.mockReturnValue({ copper: 99, inventory: [{ itemId: 'worn_sword', count: 1 }], equipment: {} });
+    const res = fakeRes();
+    await handleAdminApi(fakeReq({ token: VALID_TOKEN, url: INV_URL }), res, fakeGame);
+    expect(fakeGame.liveInventory).toHaveBeenCalledWith(42);
+    expect(res.body.data).toEqual({ online: true, copper: 99, inventory: [{ itemId: 'worn_sword', count: 1 }], equipment: {} });
+    expect(readCharacterInventory).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the DB for an offline character', async () => {
+    asAdmin();
+    vi.mocked(readCharacterInventory).mockResolvedValue({ found: true, hasState: true, copper: 5, inventory: [], equipment: {} });
+    const res = fakeRes();
+    await handleAdminApi(fakeReq({ token: VALID_TOKEN, url: INV_URL }), res, fakeGame);
+    expect(res.body.data).toEqual({ online: false, copper: 5, inventory: [], equipment: {} });
+  });
+
+  it('returns 409 when an offline character has never been saved', async () => {
+    asAdmin();
+    vi.mocked(readCharacterInventory).mockResolvedValue({ found: true, hasState: false });
+    const res = fakeRes();
+    await handleAdminApi(fakeReq({ token: VALID_TOKEN, url: INV_URL }), res, fakeGame);
+    expect(res.statusCode).toBe(409);
+  });
+
+  it('writes a valid edit to an online character via the sim', async () => {
+    asAdmin();
+    fakeGame.applyLiveInventory.mockResolvedValue(true);
+    const res = fakeRes();
+    const body = { copper: 100, inventory: [{ itemId: 'worn_sword', count: 1 }], equipment: { mainhand: 'worn_sword' } };
+    await handleAdminApi(fakeReq({ method: 'POST', token: VALID_TOKEN, url: INV_URL, body }), res, fakeGame);
+    expect(res.statusCode).toBe(200);
+    expect(fakeGame.applyLiveInventory).toHaveBeenCalledWith(42, body);
+    expect(writeCharacterInventory).not.toHaveBeenCalled();
+    expect(res.body.data.online).toBe(true);
+  });
+
+  it('writes to the DB when the character is offline', async () => {
+    asAdmin();
+    vi.mocked(writeCharacterInventory).mockResolvedValue(true);
+    const res = fakeRes();
+    const body = { copper: 0, inventory: [], equipment: {} };
+    await handleAdminApi(fakeReq({ method: 'POST', token: VALID_TOKEN, url: INV_URL, body }), res, fakeGame);
+    expect(res.statusCode).toBe(200);
+    expect(writeCharacterInventory).toHaveBeenCalledWith(42, body);
+    expect(res.body.data.online).toBe(false);
+  });
+
+  it('rejects an invalid payload with 400 before touching storage', async () => {
+    asAdmin();
+    const res = fakeRes();
+    const body = { copper: -5, inventory: [], equipment: {} };
+    await handleAdminApi(fakeReq({ method: 'POST', token: VALID_TOKEN, url: INV_URL, body }), res, fakeGame);
+    expect(res.statusCode).toBe(400);
+    expect(fakeGame.applyLiveInventory).not.toHaveBeenCalled();
+    expect(writeCharacterInventory).not.toHaveBeenCalled();
+  });
+
+  it('rejects POST to a non-inventory endpoint with 405', async () => {
+    asAdmin();
+    const res = fakeRes();
+    await handleAdminApi(fakeReq({ method: 'POST', token: VALID_TOKEN, url: '/admin/api/accounts', body: {} }), res, fakeGame);
+    expect(res.statusCode).toBe(405);
+  });
+
+  it('requires a token for inventory reads', async () => {
+    const res = fakeRes();
+    await handleAdminApi(fakeReq({ url: INV_URL }), res, fakeGame);
+    expect(res.statusCode).toBe(401);
   });
 });
 

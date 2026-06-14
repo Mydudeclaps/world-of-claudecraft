@@ -5,6 +5,7 @@ import {
   renderAccountDetail, renderAccountsTable, renderCharactersTable, renderModerationDetail,
   renderModerationQueue, renderOnlineTable, renderPager,
 } from './tables';
+import { openInventoryEditor } from './inventory';
 import type {
   AccountDetail, AccountRow, Activity, CharacterRow, LivePlayer, ModerationAccountDetail,
   ModerationQueueRow, Overview, Paginated,
@@ -180,20 +181,22 @@ async function toggleAccountDetail(row: HTMLTableRowElement, accountId: number):
     const detail = await apiGet<AccountDetail>(`/admin/api/accounts/${accountId}`);
     const detailRow = document.createElement('tr');
     detailRow.className = 'detail-row';
-    detailRow.innerHTML = `<td colspan="7">${renderAccountDetail(detail, true)}</td>`;
+    detailRow.innerHTML = `<td colspan="7">${renderAccountDetail(detail, { adminControls: true, editable: true })}</td>`;
     row.after(detailRow);
   } catch (err) {
     if (!handleAuthFailure(err)) console.error('account detail failed:', err);
   }
 }
 
+// Re-render an already-open account detail row in place (e.g. after a
+// moderation action or an inventory edit changed a character's money).
 async function refreshOpenAccountDetail(accountId: number): Promise<void> {
   const row = document.querySelector<HTMLTableRowElement>(`#accounts tr.clickable[data-account-id="${CSS.escape(String(accountId))}"]`);
   const detailRow = row?.nextElementSibling;
   if (!row || !detailRow?.classList.contains('detail-row')) return;
   try {
     const detail = await apiGet<AccountDetail>(`/admin/api/accounts/${accountId}`);
-    detailRow.innerHTML = `<td colspan="7">${renderAccountDetail(detail, true)}</td>`;
+    detailRow.innerHTML = `<td colspan="7">${renderAccountDetail(detail, { adminControls: true, editable: true })}</td>`;
   } catch (err) {
     if (!handleAuthFailure(err)) console.error('account detail refresh failed:', err);
   }
@@ -439,6 +442,20 @@ function wireEvents(): void {
 
   $('accounts').addEventListener('click', (e) => {
     const target = e.target as HTMLElement;
+    const editBtn = target.closest('button[data-edit-character]') as HTMLButtonElement | null;
+    if (editBtn) {
+      const charId = Number(editBtn.dataset.editCharacter);
+      const charName = editBtn.dataset.characterName ?? '';
+      const accountRow = editBtn.closest('tr.detail-row')?.previousElementSibling as HTMLTableRowElement | null;
+      const editAccountId = Number(accountRow?.dataset.accountId);
+      if (Number.isFinite(charId)) {
+        void openInventoryEditor(charId, charName, () => {
+          void refreshCharacters();
+          if (Number.isFinite(editAccountId)) void refreshOpenAccountDetail(editAccountId);
+        });
+      }
+      return;
+    }
     const isAccountModClick = target.closest('.account-admin-controls, .account-mod-confirm, button[data-force-rename-character]');
     if (isAccountModClick && handleModerationActionClick(e, 'account')) {
       e.stopPropagation();

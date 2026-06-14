@@ -63,11 +63,15 @@ function accountStatusDetail(d: AccountDetail): string {
   return '<span class="badge">active</span>';
 }
 
-export function renderAccountDetail(d: AccountDetail, includeAdminControls = false): string {
-  const canModerateAccount = includeAdminControls && !d.isAdmin;
+export function renderAccountDetail(d: AccountDetail, opts: { adminControls?: boolean; editable?: boolean } = {}): string {
+  const canModerateAccount = !!opts.adminControls && !d.isAdmin;
+  const editable = !!opts.editable;
+  const extraHead = `${canModerateAccount ? '<th>Actions</th>' : ''}${editable ? '<th></th>' : ''}`;
+  const extraCell = (c: AccountDetail['characters'][number]): string =>
+    `${canModerateAccount ? `<td><button data-force-rename-character="${c.id}" data-character-name="${escapeHtml(c.name)}">Force Name Change</button></td>` : ''}${editable ? `<td><button class="link-btn" data-edit-character="${c.id}" data-character-name="${escapeHtml(c.name)}">edit items</button></td>` : ''}`;
   const chars = d.characters.length === 0
     ? '<div class="empty">no characters</div>'
-    : `<table><thead><tr><th>Name</th><th>Class</th><th class="num">Lvl</th><th class="num">XP</th><th class="num">Money</th><th class="num">Pos</th><th>Last played</th>${canModerateAccount ? '<th>Actions</th>' : ''}</tr></thead><tbody>${
+    : `<table><thead><tr><th>Name</th><th>Class</th><th class="num">Lvl</th><th class="num">XP</th><th class="num">Money</th><th class="num">Pos</th><th>Last played</th>${extraHead}</tr></thead><tbody>${
         d.characters.map((c) => `
           <tr>
             <td>${escapeHtml(c.name)}</td>
@@ -77,7 +81,7 @@ export function renderAccountDetail(d: AccountDetail, includeAdminControls = fal
             <td class="num">${fmtCopper(c.copper)}</td>
             <td class="num">${c.pos ? `${Math.round(c.pos.x)}, ${Math.round(c.pos.z)}` : '—'}</td>
             <td>${fmtRelative(c.updatedAt)}</td>
-            ${canModerateAccount ? `<td><button data-force-rename-character="${c.id}" data-character-name="${escapeHtml(c.name)}">Force Name Change</button></td>` : ''}
+            ${extraCell(c)}
           </tr>`).join('')
       }</tbody></table>`;
   const sessions = d.recentSessions.length === 0
