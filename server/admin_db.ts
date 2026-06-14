@@ -1,4 +1,8 @@
 import { pool } from './db';
+import type { InvSlot } from '../src/sim/types';
+import type { PlayerEquipment } from '../src/sim/entity';
+import type { CharacterState } from '../src/sim/sim';
+import type { InventoryEdit } from './inventory_edit';
 
 // Read-side queries for the admin dashboard. All inputs are parameterized;
 // sort columns are whitelisted before they reach SQL.
@@ -245,6 +249,50 @@ export interface AccountDetail {
     endedAt: string | null;
     seconds: number;
   }[];
+}
+
+// ---------------------------------------------------------------------------
+// Inventory editor (admin). Offline characters are edited directly in the
+// JSONB state column; online characters go through the live sim path instead.
+// ---------------------------------------------------------------------------
+
+export type CharacterInventoryRead =
+  | { found: false }
+  | { found: true; hasState: false }
+  | { found: true; hasState: true; copper: number; inventory: InvSlot[]; equipment: PlayerEquipment };
+
+export async function readCharacterInventory(characterId: number): Promise<CharacterInventoryRead> {
+  const res = await pool.query('SELECT state FROM characters WHERE id = $1', [characterId]);
+  if (res.rows.length === 0) return { found: false };
+  const state = res.rows[0].state as CharacterState | null;
+  if (!state) return { found: true, hasState: false };
+  return {
+    found: true,
+    hasState: true,
+    copper: Number(state.copper ?? 0),
+    inventory: Array.isArray(state.inventory)
+      ? state.inventory.map((i) => ({ itemId: i.itemId, count: i.count }))
+      : [],
+    equipment: state.equipment ?? {},
+  };
+}
+
+// Patches only copper/inventory/equipment inside the existing JSONB state,
+// leaving level/pos/quests/arena/etc. untouched. Returns false when the
+// character is missing or has never been saved (state IS NULL) — a never-played
+// character has no state to merge into, so the editor treats those as read-only.
+export async function writeCharacterInventory(characterId: number, edit: InventoryEdit): Promise<boolean> {
+  const res = await pool.query(
+    `UPDATE characters
+        SET state = state
+              || jsonb_build_object('copper', $2::bigint)
+              || jsonb_build_object('inventory', $3::jsonb)
+              || jsonb_build_object('equipment', $4::jsonb),
+            updated_at = now()
+      WHERE id = $1 AND state IS NOT NULL`,
+    [characterId, edit.copper, JSON.stringify(edit.inventory), JSON.stringify(edit.equipment)],
+  );
+  return (res.rowCount ?? 0) > 0;
 }
 
 export async function accountDetail(accountId: number): Promise<AccountDetail | null> {

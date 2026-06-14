@@ -2,7 +2,9 @@ import { readFileSync } from 'node:fs';
 import type { WebSocket } from 'ws';
 import { Sim } from '../src/sim/sim';
 import type { PlayerMeta } from '../src/sim/sim';
+import { recalcPlayerStats } from '../src/sim/entity';
 import { DT, Entity, SimEvent, dist2d } from '../src/sim/types';
+import type { InventoryEdit } from './inventory_edit';
 import { stealthDetectionRadius, threatEntries } from '../src/sim/threat';
 import { zoneAt, DUNGEONS } from '../src/sim/data';
 import { saveCharacterState, openPlaySession, closePlaySession, insertChatLogs, pool, loadMarketState, saveMarketState } from './db';
@@ -470,6 +472,39 @@ export class GameServer {
       await saveCharacterState(session.characterId, e.level, state);
       session.lastSave = Date.now();
     }
+  }
+
+  // Read a currently-online character's bags/equipment/copper from the live
+  // sim. Returns null when the character is offline — the admin layer then
+  // reads the persisted DB state instead.
+  liveInventory(characterId: number): InventoryEdit | null {
+    const session = this.sessionsByCharacterId.get(characterId);
+    if (!session) return null;
+    const meta = this.sim.meta(session.pid);
+    if (!meta) return null;
+    return {
+      copper: meta.copper,
+      inventory: meta.inventory.map((i) => ({ ...i })),
+      equipment: { ...meta.equipment },
+    };
+  }
+
+  // Apply an admin inventory edit to an online character through the sim, so it
+  // takes effect immediately, recalculates equipment-derived stats, and pushes
+  // to the player via the normal snapshot diff. Persists right away so the DB
+  // matches the live state. Returns false when the character is offline.
+  async applyLiveInventory(characterId: number, edit: InventoryEdit): Promise<boolean> {
+    const session = this.sessionsByCharacterId.get(characterId);
+    if (!session) return false;
+    const meta = this.sim.meta(session.pid);
+    const e = this.sim.entities.get(session.pid);
+    if (!meta || !e) return false;
+    meta.copper = edit.copper;
+    meta.inventory = edit.inventory.map((i) => ({ ...i }));
+    meta.equipment = { ...edit.equipment };
+    recalcPlayerStats(e, meta.cls, meta.equipment);
+    await this.saveCharacter(session);
+    return true;
   }
 
   async saveAll(reason: string): Promise<void> {

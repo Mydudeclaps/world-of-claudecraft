@@ -76,6 +76,21 @@ export interface Paginated<T> {
   limit: number;
 }
 
+export interface ItemCatalogEntry {
+  id: string;
+  name: string;
+  kind: string;
+  slot: string | null;
+  quality: string;
+}
+
+export interface CharacterInventory {
+  online: boolean;
+  copper: number;
+  inventory: { itemId: string; count: number }[];
+  equipment: Record<string, string | undefined>;
+}
+
 export interface AccountDetail {
   id: number;
   username: string;

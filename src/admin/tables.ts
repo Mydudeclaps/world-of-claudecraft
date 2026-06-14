@@ -49,10 +49,15 @@ export function renderAccountsTable(rows: AccountRow[]): string {
   </table>`;
 }
 
-export function renderAccountDetail(d: AccountDetail): string {
+export function renderAccountDetail(d: AccountDetail, opts: { editable?: boolean } = {}): string {
+  const editCol = opts.editable ? '<th></th>' : '';
+  const editCell = (c: AccountDetail['characters'][number]): string =>
+    opts.editable
+      ? `<td><button class="link-btn" data-edit-character="${c.id}" data-character-name="${escapeHtml(c.name)}">edit items</button></td>`
+      : '';
   const chars = d.characters.length === 0
     ? '<div class="empty">no characters</div>'
-    : `<table><thead><tr><th>Name</th><th>Class</th><th class="num">Lvl</th><th class="num">XP</th><th class="num">Money</th><th class="num">Pos</th><th>Last played</th></tr></thead><tbody>${
+    : `<table><thead><tr><th>Name</th><th>Class</th><th class="num">Lvl</th><th class="num">XP</th><th class="num">Money</th><th class="num">Pos</th><th>Last played</th>${editCol}</tr></thead><tbody>${
         d.characters.map((c) => `
           <tr>
             <td>${escapeHtml(c.name)}</td>
@@ -62,6 +67,7 @@ export function renderAccountDetail(d: AccountDetail): string {
             <td class="num">${fmtCopper(c.copper)}</td>
             <td class="num">${c.pos ? `${Math.round(c.pos.x)}, ${Math.round(c.pos.z)}` : '—'}</td>
             <td>${fmtRelative(c.updatedAt)}</td>
+            ${editCell(c)}
           </tr>`).join('')
       }</tbody></table>`;
   const sessions = d.recentSessions.length === 0

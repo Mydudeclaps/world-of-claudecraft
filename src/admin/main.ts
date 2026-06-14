@@ -5,6 +5,7 @@ import {
   renderAccountDetail, renderAccountsTable, renderCharactersTable, renderModerationDetail,
   renderModerationQueue, renderOnlineTable, renderPager,
 } from './tables';
+import { openInventoryEditor } from './inventory';
 import type {
   AccountDetail, AccountRow, Activity, CharacterRow, LivePlayer, ModerationAccountDetail,
   ModerationQueueRow, Overview, Paginated,
@@ -180,10 +181,24 @@ async function toggleAccountDetail(row: HTMLTableRowElement, accountId: number):
     const detail = await apiGet<AccountDetail>(`/admin/api/accounts/${accountId}`);
     const detailRow = document.createElement('tr');
     detailRow.className = 'detail-row';
-    detailRow.innerHTML = `<td colspan="7">${renderAccountDetail(detail)}</td>`;
+    detailRow.innerHTML = `<td colspan="7">${renderAccountDetail(detail, { editable: true })}</td>`;
     row.after(detailRow);
   } catch (err) {
     if (!handleAuthFailure(err)) console.error('account detail failed:', err);
+  }
+}
+
+// Re-render an already-open account detail row in place (e.g. after an
+// inventory edit changed a character's money).
+async function refreshOpenDetail(accountRow: HTMLTableRowElement, accountId: number): Promise<void> {
+  const detailRow = accountRow.nextElementSibling;
+  if (!detailRow?.classList.contains('detail-row')) return;
+  try {
+    const detail = await apiGet<AccountDetail>(`/admin/api/accounts/${accountId}`);
+    const cell = detailRow.querySelector('td');
+    if (cell) cell.innerHTML = renderAccountDetail(detail, { editable: true });
+  } catch (err) {
+    if (!handleAuthFailure(err)) console.error('detail refresh failed:', err);
   }
 }
 
@@ -262,6 +277,20 @@ function wireEvents(): void {
   });
 
   $('accounts').addEventListener('click', (e) => {
+    const editBtn = (e.target as HTMLElement).closest('button[data-edit-character]') as HTMLButtonElement | null;
+    if (editBtn) {
+      const charId = Number(editBtn.dataset.editCharacter);
+      const charName = editBtn.dataset.characterName ?? '';
+      const accountRow = editBtn.closest('tr.detail-row')?.previousElementSibling as HTMLTableRowElement | null;
+      const accountId = Number(accountRow?.dataset.accountId);
+      if (Number.isFinite(charId)) {
+        void openInventoryEditor(charId, charName, () => {
+          void refreshCharacters();
+          if (accountRow && Number.isFinite(accountId)) void refreshOpenDetail(accountRow, accountId);
+        });
+      }
+      return;
+    }
     const row = (e.target as HTMLElement).closest('tr.clickable') as HTMLTableRowElement | null;
     const accountId = Number(row?.dataset.accountId);
     if (row && Number.isFinite(accountId)) void toggleAccountDetail(row, accountId);

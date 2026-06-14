@@ -5,11 +5,13 @@ import { findAccount, touchLogin, saveToken, accountForToken, isAdminAccount } f
 import { verifyPassword, newToken } from './auth';
 import {
   overviewCounts, registrationsByDay, sessionsByDay, classDistribution, levelDistribution,
-  listAccounts, listCharacters, accountDetail,
+  listAccounts, listCharacters, accountDetail, readCharacterInventory, writeCharacterInventory,
 } from './admin_db';
 import {
   forceCharacterRename, ignoreReport, moderateAccount, moderationQueue, moderationReportsForAccount,
 } from './moderation_db';
+import { validateInventoryPayload } from './inventory_edit';
+import { ITEMS } from '../src/sim/data';
 import type { GameServer } from './game';
 
 // Admin API: everything under /admin/api/*. Auth is a bearer token whose
@@ -69,6 +71,65 @@ async function handleLogin(req: http.IncomingMessage, res: http.ServerResponse):
   ok(res, { token, username: account.username });
 }
 
+// The item catalog the editor offers — id, display name, and equip slot so the
+// UI can group equippable items by slot. Sorted by name for a stable dropdown.
+function itemCatalog(): { id: string; name: string; kind: string; slot: string | null; quality: string }[] {
+  return Object.values(ITEMS)
+    .map((d) => ({ id: d.id, name: d.name, kind: d.kind, slot: d.slot ?? null, quality: d.quality ?? 'common' }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+async function handleInventoryRead(
+  res: http.ServerResponse,
+  game: GameServer,
+  characterId: number,
+): Promise<void> {
+  const live = game.liveInventory(characterId);
+  if (live) {
+    return ok(res, { online: true, copper: live.copper, inventory: live.inventory, equipment: live.equipment });
+  }
+  const stored = await readCharacterInventory(characterId);
+  if (!stored.found) return fail(res, 404, 'character not found');
+  if (!stored.hasState) return fail(res, 409, 'character has not entered the world yet — nothing to edit');
+  return ok(res, {
+    online: false,
+    copper: stored.copper,
+    inventory: stored.inventory,
+    equipment: stored.equipment,
+  });
+}
+
+async function handleInventoryWrite(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  game: GameServer,
+  adminId: number,
+  characterId: number,
+): Promise<void> {
+  const body = await readBody(req);
+  const result = validateInventoryPayload(body);
+  if (!result.ok) return fail(res, 400, result.error);
+  const edit = result.value;
+
+  const online = await game.applyLiveInventory(characterId, edit);
+  if (!online) {
+    const wrote = await writeCharacterInventory(characterId, edit);
+    if (!wrote) {
+      const stored = await readCharacterInventory(characterId);
+      if (!stored.found) return fail(res, 404, 'character not found');
+      return fail(res, 409, 'character has not entered the world yet — nothing to edit');
+    }
+  }
+
+  // Leave an audit trail of who changed whose loadout.
+  console.log(
+    `[admin audit] account ${adminId} edited inventory of character ${characterId} ` +
+    `(online=${online}): copper=${edit.copper}, ${edit.inventory.length} bag slot(s), ` +
+    `equipment=${JSON.stringify(edit.equipment)}`,
+  );
+  return ok(res, { online, copper: edit.copper, inventory: edit.inventory, equipment: edit.equipment });
+}
+
 export async function handleAdminApi(
   req: http.IncomingMessage,
   res: http.ServerResponse,
@@ -126,8 +187,19 @@ export async function handleAdminApi(
       }
     }
 
+    const inventoryMatch = /^\/admin\/api\/characters\/(\d+)\/inventory$/.exec(path);
+    if (req.method === 'POST' && inventoryMatch) {
+      return await handleInventoryWrite(req, res, game, accountId, Number(inventoryMatch[1]));
+    }
+
     if (req.method !== 'GET') return fail(res, 405, 'method not allowed');
 
+    if (inventoryMatch) {
+      return await handleInventoryRead(res, game, Number(inventoryMatch[1]));
+    }
+    if (path === '/admin/api/items') {
+      return ok(res, { items: itemCatalog() });
+    }
     if (path === '/admin/api/overview') {
       const counts = await overviewCounts();
       return ok(res, { ...counts, server: game.adminStats() });
